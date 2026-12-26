@@ -1,0 +1,4 @@
+{"id":"t1","split":"train","audio":"audio/t1.wav","duration":3.8,"speaker":"s01","session":"r01","text_raw":"我聽日唔使返工。","text":"我聽日唔使返工"}
+{"id":"t2","split":"train","audio":"audio/t2.wav","duration":2,"speaker":"s01","session":"r01","text_raw":"未呀。","text":"未呀"}
+{"id":"d1","split":"dev","audio":"audio/d1.wav","duration":3,"speaker":"s02","session":"r02","text_raw":"佢仲未覆我。","text":"佢仲未覆我"}
+{"id":"d2","split":"dev","audio":"audio/d2.wav","duration":2,"speaker":"s02","session":"r02","text_raw":"","text":""}
