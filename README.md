@@ -2,7 +2,7 @@
 
 面向单人粤语录音的离线转写与标准中文转换框架。提供 v1 数据接口、CLI、推理适配器、Whisper LoRA 训练和 CER 评估。权重和真实音频只保存在本地。
 
-[开发框架](.agents/skills/yuesense/SKILL.md) · [语音训练方案](粤语识别训练方案.md) · [situ 任务单](situ任务.md)
+[开发框架](.agents/skills/yuesense/SKILL.md) · [语音训练方案](粤语识别训练方案.md) · [成员b任务单](成员b任务.md)
 
 ## 语音侧训练
 
@@ -34,7 +34,7 @@ $asr = ".\.venv-asr\Scripts\python.exe"
 & $asr -m src score data/v1/manifest.jsonl runs/asr-v1/asr.jsonl
 ```
 
-默认使用本地多语 Whisper Base、zh/transcribe、LoRA rank 8、AdamW 固定学习率 1e-4、单样本批次和 CUDA 混合精度。普通模式先算原始底座 dev CER，每轮评估一次，保存微调轮次中 CER 最低的 adapter 和同轮 asr.jsonl 供 situ 联调。用 baseline.json 对照是否有提升。短测只取前 32 条训练样本，不评 dev，保存最后一轮。config.json 记录环境与参数，metrics.json 记录损失、梯度及张量峰值显存。adapter 必须加载到对应的原始底座，不能直接传给 whisper-cli。
+默认使用本地多语 Whisper Base、zh/transcribe、LoRA rank 8、AdamW 固定学习率 1e-4、单样本批次和 CUDA 混合精度。普通模式先算原始底座 dev CER，每轮评估一次，保存微调轮次中 CER 最低的 adapter 和同轮 asr.jsonl 供 成员b 联调。用 baseline.json 对照是否有提升。短测只取前 32 条训练样本，不评 dev，保存最后一轮。config.json 记录环境与参数，metrics.json 记录损失、梯度及张量峰值显存。adapter 必须加载到对应的原始底座，不能直接传给 whisper-cli。
 
 ## 本地快速验证
 
@@ -53,7 +53,7 @@ $python = "D:\Anaconda_itself\python.exe"
 ## 交接与评估
 
 1. 主开发者按 [v1 字段](.agents/skills/yuesense/SKILL.md) 建立 `data/v1/manifest.jsonl`，音频路径相对清单所在目录。session 使用全局唯一的原录音编号，切片共享该编号。check 校验元数据，不打开音频或检测声纹。
-2. situ 维护同目录 `targets.jsonl`，只需共享去标识化的必要字段。pairs 按 id 匹配、排除非 train、未审核和空白句对，导出 id、text、chinese。真实数据和运行输出默认由 Git 忽略。
+2. 成员b 维护同目录 `targets.jsonl`，只需共享去标识化的必要字段。pairs 按 id 匹配、排除非 train、未审核和空白句对，导出 id、text、chinese。真实数据和运行输出默认由 Git 忽略。
 3. 主开发者运行 predict 导出单个 split 的预测。score 默认评 dev，要求预测 ID 与所选集合完全相同。同一批预测使用一个版本。基础 CER 使用 NFKC、小写、去标点和空白，保留繁简差别。纯静音集合的 CER 为 null。测试集留到双方冻结模型后再用。
 
 ## 接入本地模型
@@ -66,7 +66,7 @@ $python = "D:\Anaconda_itself\python.exe"
 & $python -m src score data/v1/manifest.jsonl runs/base-v1/asr.jsonl
 ```
 
-文本侧由 situ 维护 `src/rewrite/`。当前适配本地 Hugging Face Seq2Seq 目录，要求已导出模型、配置和分词器，输入为无额外提示词的粤语原文。在独立环境中运行 `python -m pip install -e ".[rewrite]"` 安装可选依赖。模型目录默认是工作路径下的 models/rewrite。推理只读取本地文件。安装后可用 `yuesense` 代替 `python -m src`。
+文本侧由 成员b 维护 `src/rewrite/`。当前适配本地 Hugging Face Seq2Seq 目录，要求已导出模型、配置和分词器，输入为无额外提示词的粤语原文。在独立环境中运行 `python -m pip install -e ".[rewrite]"` 安装可选依赖。模型目录默认是工作路径下的 models/rewrite。推理只读取本地文件。安装后可用 `yuesense` 代替 `python -m src`。
 
 ```powershell
 yuesense rewrite "我聽日唔使返工" --rewrite-dir models/rewrite
