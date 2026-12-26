@@ -1,0 +1,14 @@
+manifest: data/cv21/fit.jsonl
+model: models/whisper-base
+epochs: 3
+batch_size: 16
+eval_batch_size: 16
+accumulate: 1
+checkpointing: false
+lr: 0.0002
+seed: 42
+schedule: linear
+warmup_ratio: 0.05
+save_every: 50
+patience: 2
+tensorboard: true

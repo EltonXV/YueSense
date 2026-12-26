@@ -1,0 +1,13 @@
+# Paths are relative to the project root. Use --out for each new experiment.
+manifest: data/fleurs-smoke/manifest.jsonl
+model: models/whisper-base
+smoke: true
+epochs: 2
+accumulate: 16
+lr: 0.0001
+seed: 42
+schedule: linear
+warmup_ratio: 0.05
+save_every: 1
+tensorboard: true
+deterministic: true

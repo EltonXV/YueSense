@@ -1,0 +1,1 @@
+"""YueSense desktop application."""

@@ -70,7 +70,7 @@ class Contracts(unittest.TestCase):
         asr = WhisperCpp(model)
         with patch("src.asr.subprocess.run") as call:
             def fake_cli(command, **kwargs):
-                path = Path(command[command.index("-of") + 1]).with_suffix(".json")
+                path = Path(kwargs["cwd"], command[command.index("-of") + 1]).with_suffix(".json")
                 segment = {"text": " 你好", "offsets": {"from": 0, "to": 1}}
                 path.write_text(json.dumps({"transcription": [segment]}), encoding="utf-8")
                 return Mock(returncode=0)
@@ -110,6 +110,9 @@ class Pipeline(unittest.TestCase):
             YueSense(lambda _: []).transcribe("a.wav", "both")
 
     def test_order_and_exact_duplicates(self):
+        decoded = {"transcription": [{"text": "係", "offsets": {"from": -1007280, "to": 30000}},
+                                     {"text": "呀"}]}
+        self.assertEqual(list(segments_from_json(decoded, timestamps=False)), ["係", "呀"])
         first = {"offsets": {"from": 0, "to": 2}, "text": "好"}
         second = {"offsets": {"from": 2, "to": 4}, "text": "好"}
         self.assertEqual(list(segments_from_json({"transcription": [second, first, first]})), ["好", "好"])

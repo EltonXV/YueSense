@@ -1,16 +1,25 @@
 """Local whisper.cpp backend for canonical WAV files."""
 import json
+import os
 from pathlib import Path
+import shutil
 import subprocess
 import tempfile
 import wave
 
 
-def segments_from_json(payload):
+def segments_from_json(payload, *, timestamps=True):
     if not isinstance(payload, dict) or not isinstance(payload.get("transcription"), list):
         raise ValueError("whisper.cpp 输出缺少 transcription")
     segments = []
     for item in payload["transcription"]:
+        if not timestamps:
+            # whisper-cli -nt can emit undefined offsets. Preserve decoder order.
+            if not isinstance(item, dict) or not isinstance(item.get("text"), str):
+                raise ValueError("无法读取识别文本")
+            if item["text"].strip():
+                yield item["text"].strip()
+            continue
         try:
             start, end = item["offsets"]["from"], item["offsets"]["to"]
             text = item["text"]
@@ -27,9 +36,11 @@ def segments_from_json(payload):
 
 
 class WhisperCpp:
-    def __init__(self, model, executable="whisper-cli"):
+    def __init__(self, model, executable="whisper-cli", *, threads=6, runner=None):
         self.model = Path(model)
         self.executable = executable
+        self.threads = threads
+        self.runner = runner
 
     def __call__(self, audio):
         audio = Path(audio).resolve()
@@ -51,12 +62,33 @@ class WhisperCpp:
             raise ValueError("无法读取 PCM WAV") from exc
 
         with tempfile.TemporaryDirectory() as folder:
+            def native_path(path, short_name):
+                # The Windows CLI reads argv through a narrow character API.
+                if os.name != "nt" or str(path).isascii():
+                    return str(path)
+                staged = Path(folder) / short_name
+                try:
+                    staged.hardlink_to(path)
+                except OSError:
+                    shutil.copyfile(path, staged)
+                return short_name
+
             prefix = Path(folder) / "result"
-            command = [str(self.executable), "-m", str(self.model.resolve()), "-f", str(audio),
-                       "-l", "zh", "-oj", "-of", str(prefix)]
-            result = subprocess.run(command, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
-                                    encoding="utf-8", errors="replace")
+            exe = shutil.which(str(self.executable)) or str(self.executable)
+            if Path(exe).is_file():
+                exe = str(Path(exe).resolve())
+            command = [exe, "-m", native_path(self.model.resolve(), "model.bin"),
+                       "-f", native_path(audio, "input.wav"),
+                       "-l", "zh", "-oj", "-nt", "-ng", "-t", str(self.threads), "-bs", "1",
+                       "-bo", "1", "-nf", "-of", "result"]
+            if self.runner:
+                result = self.runner(command, folder)
+            else:
+                result = subprocess.run(command, cwd=folder, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+                                        encoding="utf-8", errors="replace")
             if result.returncode:
                 raise RuntimeError(f"whisper-cli 失败 {result.stderr[-500:]}")
+            if not prefix.with_suffix(".json").exists():
+                raise RuntimeError(f"whisper-cli 未生成转写文件 {result.stderr[-500:]}")
             payload = json.loads(prefix.with_suffix(".json").read_text(encoding="utf-8-sig"))
-            return list(segments_from_json(payload))
+            return list(segments_from_json(payload, timestamps=False))
