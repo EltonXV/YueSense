@@ -1,0 +1,12 @@
+manifest: data/v1/manifest.jsonl
+model: models/whisper-base
+smoke: false
+epochs: 5
+accumulate: 16
+lr: 0.0001
+seed: 42
+schedule: linear
+warmup_ratio: 0.05
+save_every: 25
+patience: 3
+tensorboard: true

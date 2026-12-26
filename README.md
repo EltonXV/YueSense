@@ -1,10 +1,67 @@
 # YueSense
 
-面向单人粤语录音的离线转写与标准中文转换框架。提供 v1 数据接口、CLI、推理适配器、Whisper LoRA 训练和 CER 评估。权重和真实音频只保存在本地。
+面向单人粤语录音的离线转写与标准中文转换框架。提供桌面界面、CLI、推理适配器、Whisper LoRA 训练和 CER 评估。仓库通过 Git LFS 提供三个版本的粤语转写权重。真实录音和训练断点保留在本地。
+
+## 下载模型
+
+安装 Git LFS 后运行以下命令。已有仓库可在项目根目录运行 `git lfs pull`。
+
+```powershell
+git lfs install
+git clone https://github.com/EltonXV/YueSense.git
+cd YueSense
+git lfs fsck
+```
+
+推荐使用 [Q8_0](models/yuesense-cv21/q8_0.bin)。[模型卡](models/yuesense-cv21/README.md) 提供文件大小、校验方式和离线推理示例。完整结果见[测试报告](reports/asr/cv21-test.md)。
 
 [开发框架](.agents/skills/yuesense/SKILL.md) · [语音训练方案](粤语识别训练方案.md) · [成员b任务单](成员b任务.md)
 
+## 桌面应用
+
+在 Windows x64 上解压 `dist/YueSense-Desktop-win64.zip`，双击 YueSense 文件夹中的 `YueSense.exe`。请保留同目录的 `_internal` 文件夹，里面含 Qt 运行库、whisper.cpp 和 Q8、Q5 权重。便携包由本地构建生成，不在 Git 仓库中。
+
+1. 拖入一份本机音频，或按 Ctrl+O 选择。也可点击「麦克风录音」，说完后点击「结束录音」。若录音不可用，请检查 Windows 麦克风权限和设置中的输入设备。
+2. 点击播放，或点击、拖动波形定位。按 Ctrl+Enter 开始粤语转写。短句处理可能只显示活动条，进度来自本机推理引擎。
+3. 在结果区直接修改文本，点击「复制」或按 Ctrl+S 导出 TXT、JSON。切换音频或关闭窗口前请导出要保留的文本。录音和转码缓存只供当前会话使用，不会自动保存到历史记录。
+4. 设置中可选择 Q8、Q5 和 CPU 线程数。默认 Q8，按需加载。应用仅提供本地粤语原文识别，未集成标准中文转换模型。
+
+开发环境使用 Python 3.11，桌面推理无需训练环境。源码运行需要先准备后文中的 whisper.cpp 工具及两份量化模型。
+
+```powershell
+python -m venv .venv-desktop
+$gui = ".\.venv-desktop\Scripts\python.exe"
+& $gui -m pip install -r requirements-desktop.txt
+& $gui -m src.desktop
+& $gui -m unittest discover -s tests -p test_desktop.py
+& $gui build_desktop.py
+```
+
+构建前请将旧的 dist/YueSense 移至其他目录，避免覆盖。构建后可用 `YueSense.exe --check-audio 音频路径` 本地自检，使用包含可辨粤语的录音。返回 0 表示两个模型均成功输出文本。发布给第三方前需核实模型、数据和随附依赖的许可。
+
+界面组件位于 `src/desktop/view.py` 和 `widgets.py`，窗口控制与媒体会话由 `app.py` 管理，`jobs.py` 负责后台任务。音频转换与引擎控制位于 `service.py`，继续复用项目的 WhisperCpp 及 YueSense 管线。
+
 ## 语音侧训练
+
+### Common Voice 21.0 粤语
+
+本项目使用 [Common Voice 21.0 粤语镜像](https://huggingface.co/datasets/ming030890/common_voice_21_0_yue/tree/e09415a10a5aced0be938c15e9d2249b6b3cd696) 的 train、dev、test 音频包及四份 TSV 索引。先按下方说明安装训练依赖、准备本地多语 Whisper Base。仅首条下载命令需要联网获取数据，已有缓存时用第二条命令离线核验。首次准备包含 485 MB 原始文件和约 1.67 GB 的转换结果。测试音频保留在压缩包内。
+
+```powershell
+$asr = ".\.venv-asr\Scripts\python.exe"
+& $asr -m src.asr.common_voice --download
+& $asr -m src.asr.common_voice --verify-only
+& $asr -m src.asr.train --config configs/asr/cv21.yaml --check-only
+& $asr -m src.asr.train --config configs/asr/cv21.yaml --out runs/cv21-new
+& $asr -m src.asr.verify_cv21 runs/cv21-new
+& $asr -m src.asr.infer sample.wav --adapter runs/cv21-new/adapter
+```
+
+已有七个原始文件和 source.json 时可省略 --download 在本地重新生成清单。保留原始划分，检查说话人、音频及归一化后重复的朗读文本。data/cv21/manifest.jsonl 保存清洗后的训练和验证数据。fit.jsonl 取全部合格训练样本和固定 512 条 dev 录音。另取 512 条无重复文本的 dev 录音进行一次训练后复核，结果保存在 heldout.json。这些指标代表朗读数据，不能直接外推到多人对话。
+
+[本次配置](configs/asr/cv21.yaml) 使用 16 条一批、峰值学习率 0.0002、3 轮。显存不足可在新实验中使用 --batch-size 4 --accumulate 4 --eval-batch-size 4 --checkpointing。推理使用训练时对应的底座和 adapter 目录。不要分发原始录音或含贡献者信息的索引，发布模型前需核对来源条款。
+
+### 环境和 FLEURS 小样本验证
 
 从仓库根目录运行。已有本地环境可直接使用 `.\.venv-asr\Scripts\python.exe`。其他机器建议使用独立 Python 3.11 环境，先安装与 GPU 兼容的 PyTorch，再执行以下初始化命令。
 
@@ -16,13 +73,32 @@ python -m src.asr.fleurs
 
 以上步骤需要网络。样本来自 [Google FLEURS](https://huggingface.co/datasets/google/fleurs) 的 yue_hant_hk 训练集，遵循 [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)。脚本提取 32 条 2–15 秒朗读片段，转为 PCM16 并保留原文。因缺少逐条说话人编号，全部归入同一个未知说话人组，仅作流程短测。清单已存在时跳过下载命令。
 
-本地短测使用以下命令。每次选择新输出目录。
+本地短测使用以下命令。新实验选择空闲的输出路径。原有命令行参数仍可用。
 
 ```powershell
 $asr = ".\.venv-asr\Scripts\python.exe"
 & $asr -m src.asr.train data/fleurs-smoke/manifest.jsonl --smoke --check-only
 & $asr -m src.asr.train data/fleurs-smoke/manifest.jsonl --smoke --epochs 2 --out runs/try-01
 ```
+
+### 断点续训和训练曲线
+
+可用 [短测配置](configs/asr/smoke.yaml) 做一次暂停和恢复实验。下列第一条命令在第 1 次优化器更新后暂停，第二条继续剩余 3 次更新。若要连续跑完，省略 --pause-after 和第二条命令。先在项目训练环境中安装 requirements-asr.txt 新增的依赖。
+
+```powershell
+$asr = ".\.venv-asr\Scripts\python.exe"
+& $asr -m src.asr.train --config configs/asr/smoke.yaml --out runs/demo-01 --pause-after 1
+& $asr -m src.asr.train --config configs/asr/smoke.yaml --out runs/demo-01 --resume
+& $asr -m tensorboard.main --logdir runs/demo-01/events --host 127.0.0.1 --port 6006
+```
+
+浏览器打开 http://127.0.0.1:6006 查看损失、梯度范数、学习率、显存和可用的 dev CER。命令行显示步数、速度和预计剩余时间。也可以使用 --no-tensorboard 关闭事件写入，直接阅读运行目录中的 report.md。
+
+- 命令行参数优先于 YAML。相对路径以运行目录为基准。未指定配置时继续使用固定学习率。两份 YAML 都使用线性预热和衰减。
+- 短测默认开启 deterministic，使用确定性算法和 eager 注意力，便于在同一设备和软件环境上对照连续训练与断点恢复。该模式可能增加显存和耗时。正式配置默认关闭，可在新实验开始时加 --deterministic。
+- 每 save_every 次更新及每轮结束时替换 last.pt，包含 LoRA 权重、优化器、混合精度和随机状态。意外退出后使用相同配置和 --out 加 --resume。最近一次保存后的工作会重跑。只加载自己生成的断点。旧版仅含 adapter 的目录无法完整续训。
+- 恢复时核对清单、音频内容、底座、设备、依赖版本和训练参数。不要修改总轮数或对同一目录并行写入。completed 和 early_stopped 表示已结束。adapter 用于推理，在每轮结束后按评估结果保存，与 last.pt 用途不同。
+- [正式配置](configs/asr/train.yaml) 需要自行准备独立 dev。连续 3 轮 dev CER 未严格改善则早停。短测不启用早停，也不生成验证集成绩。
 
 量化前可直接运行 `& $asr -m src.asr.infer sample.wav --adapter runs/try-01/adapter`。省略 --adapter 可对比底座，追加 --check-merge 可检查内存中合并前后的文本一致性。输入须为 16 kHz 单声道 PCM16 WAV，单段不超过 30 秒。
 
@@ -58,7 +134,7 @@ $python = "D:\Anaconda_itself\python.exe"
 
 ## 接入本地模型
 
-语音侧由 `src/asr/` 调用支持 JSON 输出的 whisper.cpp CLI。准备多语版 GGML 模型、16 kHz 单声道 PCM16 WAV。将 whisper-cli 放入 PATH，或用 `--executable` 指定程序路径。整段 WAV 交给该引擎切分，框架按时间排序和去除完全重复的相邻片段。暂未实现独立 VAD、部分重叠合并或噪声识别。
+语音侧由 `src/asr/` 调用支持 JSON 输出的 whisper.cpp CLI。准备多语版 GGML 模型、16 kHz 单声道 PCM16 WAV。将 whisper-cli 放入 PATH，或用 `--executable` 指定程序路径。整段 WAV 交给引擎切分，使用 6 个 CPU 线程、中文转写、贪心解码，按无时间戳模式的解码顺序输出。暂未实现独立 VAD、部分重叠合并或噪声识别。
 
 ```powershell
 & $python -m src transcribe sample.wav --model models/ggml-base.bin --mode cantonese
@@ -73,4 +149,49 @@ yuesense rewrite "我聽日唔使返工" --rewrite-dir models/rewrite
 yuesense transcribe sample.wav --model models/ggml-base.bin --mode both --rewrite-dir models/rewrite
 ```
 
-`cantonese` 只运行识别，`chinese` 只返回标准中文，`both` 输出两者。若文本模型尚未交付，可单独运行语音侧。接口测试使用替身，实际模型效果仍待带权重联调。
+`cantonese` 只运行识别，`chinese` 只返回标准中文，`both` 输出两者。若文本模型尚未交付，可单独运行语音侧。双输出仍待文本模型联调。
+
+## Windows 离线转写与模型导出
+
+本机生成的 `dist/YueSense-q8_0-win64.zip` 和 `dist/YueSense-q5_0-win64.zip` 都可独立使用。解压到可写目录，将单个 16 kHz 单声道 PCM16 WAV 拖到 YueSense.cmd 上。结果保存在同目录的 clip-编号.txt。无需 Python、GPU 和网络。包内包含量化后的完整语音模型，不含标准中文改写模型、音频和原始数据。离线包由 Git 忽略。
+
+在当前仓库内直接运行：
+
+```powershell
+.\.venv-asr\Scripts\python.exe -m src transcribe sample.wav --model models/yuesense-cv21/q8_0.bin --executable build/whisper-v1.8.2/whisper-cli.exe
+```
+
+重新构建需要训练环境、原始底座、runs/cv21-base-v1/adapter 与相应配置、CV21 验证 WAV 和两份清单。将 [whisper.cpp v1.8.2 的 whisper-bin-x64.zip](https://github.com/ggml-org/whisper.cpp/releases/download/v1.8.2/whisper-bin-x64.zip) 中 Release 下的 DLL、whisper-cli.exe、quantize.exe，以及同版本的 [convert-h5-to-ggml.py](https://raw.githubusercontent.com/ggml-org/whisper.cpp/v1.8.2/models/convert-h5-to-ggml.py) 放入 build/whisper-v1.8.2/。将 [whisper.cpp](https://raw.githubusercontent.com/ggml-org/whisper.cpp/v1.8.2/LICENSE)、[GGML](https://raw.githubusercontent.com/ggml-org/ggml/master/LICENSE)、[Whisper](https://raw.githubusercontent.com/openai/whisper/main/LICENSE) 的许可证分别保存为 whisper.cpp-LICENSE.txt、ggml-LICENSE.txt、whisper-LICENSE.txt。首次构建时导出目录、评测目录与 ZIP 文件须为新路径，避免覆盖已有成果。
+
+```powershell
+$asr = ".\.venv-asr\Scripts\python.exe"
+# 仓库已含发布模型。重新导出请使用新的目录，以下基准与打包命令默认读取发布模型。
+& $asr -m src.asr.export --out models/cv21-rebuilt
+& $asr -m src.asr.benchmark_cpp --out runs/cpp-cv21 --count 160 --threads 6
+& $asr -m src.asr.package_cpu q8_0
+& $asr -m src.asr.package_cpu q5_0
+```
+
+导出会验证底座摘要，对照 20 条录音的合并前后文本，写出 models/yuesense-cv21/hf/ 完整模型、f16.bin、q8_0.bin、q5_0.bin 和校验清单 export.json。基准中每种精度只启动一次进程。首条计入 CER，预热后的 RTF 仅统计其余录音。拖放启动器每次都需要加载模型。
+
+### 完整测试集评估
+
+[CV21 粤语测试报告](reports/asr/cv21-test.md) 对比原版 Whisper Base、YueSense FP16、Q8_0 和 Q5_0。测试集已用于本轮冻结模型评估。后续训练、参数选择与误差驱动开发请继续使用 train 和 dev。
+
+复现需要 Python 3.11、ASR 依赖、保留原始分包的 data/cv21/raw、fit.jsonl 和训练 WAV，以及上述导出结果与转换工具。将 [whisper.cpp v1.8.2 CUDA 11.8](https://github.com/ggml-org/whisper.cpp/releases/download/v1.8.2/whisper-cublas-11.8.0-bin-x64.zip) 的 whisper-cli.exe 和相应 DLL 放入 build/cv21-gpu11，确保能加载 CUDA 11 的 cuBLAS DLL。本次使用 nvidia-cublas-cu11 11.11.3.6。首次生成原版 GGML 底座及测试清单时运行
+
+```powershell
+$asr = ".\.venv-asr\Scripts\python.exe"
+& $asr -c "from pathlib import Path; import numpy as np; from transformers import WhisperProcessor; d=Path('build/cv21-eval/whisper/assets'); d.mkdir(parents=True, exist_ok=True); p=WhisperProcessor.from_pretrained('models/whisper-base', local_files_only=True); np.savez(d/'mel_filters.npz', mel_80=p.feature_extractor.mel_filters.T.astype('float32'))"
+& $asr build/whisper-v1.8.2/convert-h5-to-ggml.py models/whisper-base build/cv21-eval build/cv21-eval
+& $asr -m src.asr.prepare_test
+```
+
+执行评估或从已有批次恢复，成功后再生成对照表
+
+```powershell
+& $asr -m src.asr.evaluate_test
+if ($LASTEXITCODE -eq 0) { & $asr -m src.asr.report_test }
+```
+
+默认结果目录为 runs/cv21-test。config.json 记录引擎、权重、清单的 SHA-256 和参数。每批最多 256 条，配置不一致时停止恢复。comparison.csv 含参考文本和转录结果，仅保存在本地。
