@@ -6,9 +6,11 @@ build-backend = "setuptools.build_meta"
 name = "yuesense"
 version = "0.1.0"
 requires-python = ">=3.11"
+dependencies = ["webrtcvad-wheels==2.0.14"]
 description = "Offline Cantonese transcription and written Chinese conversion"
 
 [project.optional-dependencies]
+analysis = ["opencc-python-reimplemented==0.1.7", "ToJyutping==3.2.0"]
 desktop = ["PySide6==6.8.3", "av==16.1.0"]
 rewrite = ["transformers>=4.40,<5", "torch>=2.2", "sentencepiece"]
 

@@ -31,6 +31,9 @@ class Window(QMainWindow):
             self.key = next((k for k in MODELS if self.runtime.ready(k)), "q8_0")
         self.threads = min(self.cores, max(1, self.prefs.value("threads",6,type=int)))
         self.mic_id = self.prefs.value("mic","")
+        self.vad = self.prefs.value("vad", "balanced")
+        self.cache = {}
+        self.cache_key = None
         self.workspace = tempfile.TemporaryDirectory(prefix="yuesense-", ignore_cleanup_errors=True)
         self.clip = self.job = self.pending = self.record_path = None
         self.closing = False
@@ -108,6 +111,8 @@ class Window(QMainWindow):
         if dialog.exec():
             self.key = dialog.models.currentData()
             self.threads = dialog.threads.value()
+            self.vad = dialog.vad.currentData()
+            self.prefs.setValue("vad", self.vad)
             self.mic_id = dialog.inputs.currentData()
             for name, value in (("model",self.key), ("threads",self.threads), ("mic",self.mic_id)):
                 self.prefs.setValue(name,value)
@@ -161,6 +166,11 @@ class Window(QMainWindow):
         self.message()
         self.started = time.monotonic()
         self.job = Job(operation, *args)
+        self.pause_job.setVisible(operation == transcribe)
+        self.pause_job.setEnabled(True)
+        self.pause_job.set_action("暂停", "pause")
+        self.preview.clear()
+        self.job.preview.connect(self.show_preview)
         self.job.progress.connect(self.show_progress)
         self.job.finished.connect(self.finished)
         self.cancel.setEnabled(True)
@@ -168,7 +178,23 @@ class Window(QMainWindow):
         self.refresh()
         self.job.start()
 
+    def show_preview(self, text):
+        self.preview.setText(self.preview.fontMetrics().elidedText(text, Qt.ElideLeft, 320))
+
+    def toggle_job(self):
+        if not self.job:
+            return
+        self.job.paused = not self.job.paused
+        if self.job.paused:
+            self.pause_job.set_action("继续", "play")
+            self.activity.setText("将在当前处理步骤结束后暂停")
+        else:
+            self.pause_job.set_action("暂停", "pause")
+            self.activity.setText("正在继续转写")
+
     def show_progress(self, text, pct):
+        if self.job and (self.job.paused or self.job.isInterruptionRequested()) and text != "正在取消":
+            return
         self.activity.setText(text if pct < 0 else f"{text}   {pct}%")
         self.progress.setRange(0,0 if pct < 0 else 100)
         if pct >= 0:
@@ -177,6 +203,7 @@ class Window(QMainWindow):
     def stop_job(self):
         if self.job:
             self.job.requestInterruption()
+            self.pause_job.setEnabled(False)
             self.cancel.setEnabled(False)
             self.show_progress("正在取消", -1)
 
@@ -200,13 +227,18 @@ class Window(QMainWindow):
             self.position(0)
             self.message("音频已就绪")
         elif job.result:
-            self.editor.setPlainText(job.result)
+            self.editor.setPlainText(job.result["cantonese"])
             self.editor.document().setModified(True)
             self.metadata = dict(audio=self.clip.title, duration=self.clip.duration, model=self.key)
+            self.metadata.update(vad=job.result["vad"], original_segments=job.result["original_segments"])
             self.start.set_action("重新转写","wave")
-            self.message(f"转写完成，耗时 {time.monotonic()-self.started:.1f} 秒")
+            self.message(f"已转写 {len(job.result['original_segments'])} 段，耗时 {time.monotonic()-self.started:.1f} 秒")
         else:
-            self.message("没有识别到语音，请检查录音音量。", True)
+            self.message("没有识别到语音，请检查音量或在设置中关闭语音检测。", True)
+        if job.operation == transcribe and not job.error and not job.isInterruptionRequested():
+            self.cache.clear()
+        if self.cache and self.clip and not self.busy():
+            self.start.set_action("继续转写","wave")
         if self.pending and (not self.clip or self.clip.path != self.pending):
             self.pending.unlink(missing_ok=True)
         if job.operation == convert and self.recorded:
@@ -215,6 +247,7 @@ class Window(QMainWindow):
         self.refresh()
 
     def discard(self):
+        self.cache.clear()
         self.player.stop()
         self.player.setSource(QUrl())
         if self.clip:
@@ -236,7 +269,11 @@ class Window(QMainWindow):
 
     def recognize(self):
         if self.start.isEnabled() and self.confirm():
-            self.launch(transcribe, self.runtime, self.key, self.threads, self.clip.path)
+            key = (self.clip.path, self.key, self.threads, self.vad)
+            if self.cache_key != key:
+                self.cache.clear()
+                self.cache_key = key
+            self.launch(transcribe, self.runtime, self.key, self.threads, self.clip.path, self.vad, self.cache)
 
     def toggle_play(self):
         if self.player.isPlaying():
