@@ -110,3 +110,20 @@ class DesktopTests(unittest.TestCase):
         self.assertTrue(self.w.working.isVisible())
         self.wait_job()
         self.assertIn("我都好想", self.w.editor.toPlainText())
+        self.assertEqual(self.w.metadata["vad"], "balanced")
+        self.assertIn("我都好想", self.w.metadata["original_segments"][0]["text"])
+
+    def test_pause_and_cancel(self):
+        self.w.import_audio(self.wav)
+        self.wait_job()
+        if not self.w.runtime.ready(self.w.key):
+            self.skipTest("Requires local runtime")
+        self.w.start.click()
+        self.w.pause_job.click()
+        self.assertTrue(self.w.job.paused)
+        self.w.pause_job.click()
+        self.assertFalse(self.w.job.paused)
+        self.w.pause_job.click()
+        self.w.cancel.click()
+        self.wait_job()
+        self.assertIn("取消", self.w.notice.text())

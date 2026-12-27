@@ -12,3 +12,6 @@ tqdm>=4.66
 tensorboard==2.20.0
 soundfile==0.13.1
 psutil>=5.9
+webrtcvad-wheels==2.0.14
+opencc-python-reimplemented==0.1.7
+ToJyutping==3.2.0

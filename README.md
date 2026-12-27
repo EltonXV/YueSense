@@ -19,7 +19,11 @@ git lfs fsck
 
 ## 桌面应用
 
-在 Windows x64 上解压 `dist/YueSense-Desktop-win64.zip`，双击 YueSense 文件夹中的 `YueSense.exe`。请保留同目录的 `_internal` 文件夹，里面含 Qt 运行库、whisper.cpp 和 Q8、Q5 权重。便携包由本地构建生成，不在 Git 仓库中。
+在 Windows x64 上解压 `dist/YueSense-Desktop-VAD-win64.zip`，双击 YueSense 文件夹中的 `YueSense.exe`。请保留同目录的 `_internal` 文件夹，里面含 Qt 运行库、语音检测组件、whisper.cpp 和 Q8、Q5 权重。便携包由本地构建生成，不在 Git 仓库中。
+
+在「设置 → 语音检测」选择均衡、严格或关闭。均衡模式适合日常转写，严格模式更容易过滤噪声，也可能丢失轻声。漏字时可关闭检测重试。长录音显示当前片段、进度和最近一段预览。暂停在检测检查点或当前片段结束后生效。取消会保留原有编辑内容，同一窗口内保持音频、模型、线程与检测模式不变，可点击「继续转写」复用已完成的片段。退出后缓存失效。
+
+JSON 导出的 `cantonese` 是当前编辑结果，`original_segments` 是识别时的原始片段，时间以原录音起点为零，单位为毫秒。时间范围包含上下文，可能重叠。手动编辑不会重算时间。
 
 1. 拖入一份本机音频，或按 Ctrl+O 选择。也可点击「麦克风录音」，说完后点击「结束录音」。若录音不可用，请检查 Windows 麦克风权限和设置中的输入设备。
 2. 点击播放，或点击、拖动波形定位。按 Ctrl+Enter 开始粤语转写。短句处理可能只显示活动条，进度来自本机推理引擎。
@@ -134,7 +138,37 @@ $python = "D:\Anaconda_itself\python.exe"
 
 ## 接入本地模型
 
-语音侧由 `src/asr/` 调用支持 JSON 输出的 whisper.cpp CLI。准备多语版 GGML 模型、16 kHz 单声道 PCM16 WAV。将 whisper-cli 放入 PATH，或用 `--executable` 指定程序路径。整段 WAV 交给引擎切分，使用 6 个 CPU 线程、中文转写、贪心解码，按无时间戳模式的解码顺序输出。暂未实现独立 VAD、部分重叠合并或噪声识别。
+语音侧由 `src/asr/` 调用支持 JSON 输出的 whisper.cpp CLI。准备多语版 GGML 模型、16 kHz 单声道 PCM16 WAV。将 whisper-cli 放入 PATH，或用 `--executable` 指定程序路径。默认使用 6 个 CPU 线程、中文转写和贪心解码。
+
+### 语音检测与长音频
+
+查看[均衡模式验证结果、长录音实测与复现命令](reports/asr/vad-dev.md)。
+
+更新对应环境依赖后，`transcribe` 默认启用 WebRTC VAD，`predict` 为兼容旧评测需显式指定 `--vad` 才走分段流程。支持 `balanced`、`strict` 和 `off`，关闭检测时仍按时长切分。示例在项目根目录执行。
+
+```powershell
+$asr = ".\.venv-asr\Scripts\python.exe"
+& $asr -m src transcribe sample.wav --model models/yuesense-cv21/q8_0.bin --executable build/whisper-v1.8.2/whisper-cli.exe --vad balanced --segments
+```
+
+检测按 30 毫秒读取音频，在连续 660 毫秒无活动后分段，前后各保留最多 240 毫秒上下文，并合并邻近的零碎片段。均衡模式下，检测到人声、时长不超过 12 秒且无 2 秒以上空隙的短句保留原音频。连续语音每段最长 28 秒，强制切分时重叠 600 毫秒，仅对有重叠的接缝消除 2 至 8 个完全相同的首尾字符。时间为分段边界，未做逐字对齐。每段独立启动一次引擎，长录音有额外加载开销。
+
+### 错误分析
+
+使用 ASR 环境安装新版 `requirements-asr.txt`。以下命令分析固定的 160 条 Q8 验证预测，输出目录必须是新目录。
+
+```powershell
+& $asr -m src analyze data/cv21/manifest.jsonl runs/cpp-cv21/q8_0.jsonl --split dev --partial --out runs/q8-diagnostics
+```
+
+默认要求所选集合与预测 ID 完全一致。`--partial` 允许子集，仍拒绝跨集合、未知 ID 和混合版本。`--basic` 跳过语言学分类，无需安装 OpenCC 与 ToJyutping。
+
+- `summary.json` 汇总 CER、整句命中数与替换、删除、插入统计。
+- `confusions.csv` 列出高频错误字对。先判断 OpenCC 单字转简是否一致，再检查粤拼候选读音是否包含同声调的交集。多音字可能误判，标签仅供人工复核。
+- `characters.csv` 按参考字统计替换与删除次数、出现频次和错误率。
+- `groups.csv` 分时长区间和说话人统计 CER，`clips.csv` 展示各句原文和预测。涉及原始文本和说话人标识的文件请保留在本地。
+
+构建新版可使用 `python build_desktop.py --distpath dist/vad`，添加 `--console` 可诊断依赖加载问题。对 Conda 派生的虚拟环境，构建脚本优先使用当前解释器配套的 DLL，排除旧版 Python 的 pkg_resources 兼容分支。
 
 ```powershell
 & $python -m src transcribe sample.wav --model models/ggml-base.bin --mode cantonese

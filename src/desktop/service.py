@@ -3,13 +3,13 @@ from dataclasses import dataclass
 import json
 import os
 from pathlib import Path
-import re
 import subprocess
 import sys
 import tempfile
 import wave
 
 from ..asr import WhisperCpp
+from ..asr.long_audio import Segmented
 from ..pipeline import YueSense
 
 FORMATS = "wav mp3 m4a flac aac ogg opus wma mp4".split()
@@ -97,26 +97,25 @@ def convert(source, destination, progress, cancelled):
         raise ValueError("无法解码，请确认文件能正常播放，或转换为 WAV 后重试。") from exc
 
 
-def transcribe(runtime, key, threads, path, progress, cancelled):
+def transcribe(runtime, key, threads, path, progress, cancelled, *,
+               mode="balanced", cache=None, partial=lambda *_: None, wait=lambda: None):
     if not runtime.ready(key):
         raise ValueError("找不到模型或识别程序，请切换模型或检查安装文件。")
 
+    def check():
+        wait()
+        if cancelled():
+            raise Cancelled
+
     def run(command, folder):
-        progress("正在加载 " + key[:2].upper() + " 模型", -1)
         log = Path(folder) / "engine.log"
-        command = [*command, "-pp"]
-        with log.open("wb") as output, log.open("rb") as reader:
+        with log.open("wb") as output:
             proc = subprocess.Popen(command, cwd=folder, stdout=subprocess.DEVNULL, stderr=output,
                                     creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
             try:
                 while proc.poll() is None:
                     if cancelled():
                         raise Cancelled
-                    data = reader.read()
-                    if b"processing '" in data:
-                        progress("正在识别粤语", -1)
-                    for value in re.findall(rb"progress\s*=\s*(\d+)%", data):
-                        progress("正在识别粤语", min(99, int(value)))
                     try:
                         proc.wait(0.1)
                     except subprocess.TimeoutExpired:
@@ -128,7 +127,11 @@ def transcribe(runtime, key, threads, path, progress, cancelled):
         return subprocess.CompletedProcess(command, proc.returncode, stderr=log.read_text("utf-8", errors="replace"))
 
     recognizer = WhisperCpp(runtime.model(key), runtime.exe, threads=threads, runner=run)
-    return YueSense(recognizer).transcribe(path)["cantonese"]
+    engine = Segmented(recognizer, mode, check=check, progress=progress, partial=partial, cache=cache)
+    result = YueSense(engine).transcribe(path)
+    if not result["cantonese"]:
+        return None
+    return dict(**result, original_segments=engine.segments, vad=mode)
 
 
 def export_text(path, text, metadata):

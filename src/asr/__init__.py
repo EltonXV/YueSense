@@ -90,5 +90,5 @@ class WhisperCpp:
                 raise RuntimeError(f"whisper-cli 失败 {result.stderr[-500:]}")
             if not prefix.with_suffix(".json").exists():
                 raise RuntimeError(f"whisper-cli 未生成转写文件 {result.stderr[-500:]}")
-            payload = json.loads(prefix.with_suffix(".json").read_text(encoding="utf-8-sig"))
+            payload = json.loads(prefix.with_suffix(".json").read_text(encoding="utf-8-sig", errors="replace"))
             return list(segments_from_json(payload, timestamps=False))
