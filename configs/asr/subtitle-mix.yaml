@@ -1,0 +1,13 @@
+manifest: data/subtitle-mix.jsonl
+model: models/whisper-base
+init_adapter: runs/cv21-base-v1/adapter
+epochs: 1
+batch_size: 8
+eval_batch_size: 12
+accumulate: 2
+checkpointing: false
+lr: 0.00005
+seed: 42
+schedule: linear
+warmup_ratio: 0.05
+save_every: 20

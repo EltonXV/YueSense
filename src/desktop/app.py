@@ -6,13 +6,16 @@ import time
 from uuid import uuid4
 
 from PySide6.QtCore import Qt, QSettings, QTimer, QUrl, QEvent
-from PySide6.QtWidgets import QApplication, QFileDialog, QMainWindow, QMessageBox
-from PySide6.QtMultimedia import (QAudioInput, QAudioOutput, QMediaCaptureSession, QMediaDevices,
-                                  QMediaFormat, QMediaPlayer, QMediaRecorder)
+from PySide6.QtGui import QTextCursor
+from PySide6.QtWidgets import QApplication, QFileDialog, QMainWindow
+from PySide6.QtMultimedia import (QAudioOutput, QMediaDevices, QMediaPlayer)
 
 from .jobs import Job
+from .live import LiveSession
+from .studio import CueTable, Studio
+from ..subtitles import generate
 from .service import Clip, FORMATS, MODELS, Runtime, convert, transcribe, export_text
-from .view import Preferences, setup, MUTED
+from .view import Preferences, confirm_action, setup, MUTED
 
 
 def clock(seconds):
@@ -26,37 +29,35 @@ class Window(QMainWindow):
         self.runtime = runtime or Runtime.discover()
         self.prefs = settings or QSettings("YueSense", "Desktop")
         self.cores = os.cpu_count() or 1
-        self.key = self.prefs.value("model", "q8_0")
-        if self.key not in MODELS or not self.runtime.ready(self.key):
-            self.key = next((k for k in MODELS if self.runtime.ready(k)), "q8_0")
+        self.key = self.runtime.select_model(self.prefs.value("modelVersion"))
         self.threads = min(self.cores, max(1, self.prefs.value("threads",6,type=int)))
         self.mic_id = self.prefs.value("mic","")
         self.vad = self.prefs.value("vad", "balanced")
         self.cache = {}
         self.cache_key = None
         self.workspace = tempfile.TemporaryDirectory(prefix="yuesense-", ignore_cleanup_errors=True)
-        self.clip = self.job = self.pending = self.record_path = None
+        self.clip = self.job = self.pending = None
+        self.live = None
+        self.subtitles = None
+        self.subtitle_request = False
+        self.subtitle_source = None
         self.closing = False
         self.metadata = {}
         self.player = QMediaPlayer(self)
         self.output = QAudioOutput(self)
         self.player.setAudioOutput(self.output)
-        self.recorder = QMediaRecorder(self)
-        self.session = QMediaCaptureSession(self)
-        self.session.setRecorder(self.recorder)
-        self.mic_input = None
         setup(self)
         self.player.positionChanged.connect(self.position)
         self.player.playbackStateChanged.connect(self.playback_changed)
         self.player.errorOccurred.connect(lambda *_:self.message("无法播放，请检查扬声器或耳机。", True))
-        self.recorder.durationChanged.connect(lambda ms:self.rec_time.setText(clock(ms/1000)))
-        self.recorder.errorOccurred.connect(self.record_error)
-        self.recorder.recorderStateChanged.connect(self.record_state)
         self.editor.viewport().installEventFilter(self)
+        self.editor.installEventFilter(self)
         self.refresh()
         self.text_changed()
 
     def eventFilter(self, obj, event):
+        if event.type() in (QEvent.FocusIn, QEvent.FocusOut) and obj is self.editor:
+            QTimer.singleShot(0, self.update_edit_actions)
         if event.type() == QEvent.Resize and obj is self.editor.viewport():
             for item, dy in ((self.note_icon, -18), (self.hint, 22)):
                 item.move((obj.width()-item.width())//2, (obj.height()-item.height())//2+dy)
@@ -67,30 +68,44 @@ class Window(QMainWindow):
         self.notice.setText(text)
 
     def confirm(self):
+        if self.subtitles is not None and self.subtitles.saved != self.subtitles.cues:
+            return confirm_action(self, "放弃未导出的字幕？", "本次操作会丢失当前字幕修改和未导出的转写内容。",
+                                  "放弃修改", "继续编辑")
         if not self.editor.document().isModified():
             return True
-        return QMessageBox.question(self, "保留转写结果", "当前文本尚未导出，确定要放弃这些内容吗？",
-                                    QMessageBox.Yes|QMessageBox.No, QMessageBox.No) == QMessageBox.Yes
+        return confirm_action(self, "放弃当前转写结果？", "当前文本尚未导出，放弃后将无法恢复。",
+                              "放弃文本", "继续编辑")
 
     def busy(self):
-        return self.job is not None or self.record_path is not None
+        return self.job is not None or self.live is not None
 
     def refresh(self):
         ready = self.runtime.ready(self.key)
-        active = self.working if self.job else self.recording if self.record_path else self.loaded if self.clip else self.welcome
-        for page in (self.working,self.recording,self.loaded,self.welcome):
+        active = self.working if self.job else self.loaded if self.clip else self.welcome
+        if self.live:
+            active = self.live_panel
+        self.mic.setEnabled(not self.busy())
+        for page in (self.live_panel,self.working,self.loaded,self.welcome):
             page.setVisible(page is active)
         self.panel.empty = active is self.welcome
         self.panel.update()
         self.settings_btn.setEnabled(not self.busy())
         self.start.setEnabled(ready and bool(self.clip) and not self.busy())
-        self.editor.setReadOnly(self.busy() or self.clip is None)
-        if self.clip:
-            self.editor.setPlaceholderText("" if self.busy() else "点击「开始转写」，或在此输入文本…")
+        self.subtitle_import.setEnabled(ready and not self.busy())
+        self.subtitle_btn.setEnabled(bool(self.clip) and not self.busy() and
+                                     (ready or self.subtitles is not None or self.has_full_segments()))
+        self.subtitle_btn.set_action("字幕工作台" if self.subtitles is not None or self.has_full_segments()
+                                     else "生成字幕", "captions")
+        self.editor.setReadOnly(bool(self.job))
+        live_hint = "可直接修改已确认的字幕…" if self.captions.isChecked() else "可在这里记录要点…"
+        self.editor.setPlaceholderText(live_hint if self.live else
+                                       "点击「开始转写」，或在此输入文本…" if self.clip and not self.busy() else "")
         self.model_info.setText(f"Whisper Base   ·   {self.threads} 线程")
         status = "文件缺失" if not ready else "转写中" if self.job and self.job.operation == transcribe else "已就绪"
-        self.state.setText(f"●   {self.key[:2].upper()} 模型{status}")
-        self.state.setStyleSheet("font-size:13px;color:" + ("#0A7368;" if ready else "#A03F40;"))
+        if self.live:
+            status = "实时转写中" if self.captions.isChecked() else "待机" if ready else "文件缺失"
+        self.state.setText(f"●   {MODELS[self.key].split(' · ')[0]} 模型{status}")
+        self.state.setStyleSheet("font-size:13px;color:" + ("#12714D;" if ready else "#A03F40;"))
         if self.clip:
             self.filename.setText(self.clip.title)
             self.filename.setToolTip(self.clip.title)
@@ -98,13 +113,25 @@ class Window(QMainWindow):
         if not ready:
             self.message("未找到模型或引擎，请在设置中切换模型。", True)
 
+    def focus_editor(self):
+        self.editor.setFocus(Qt.ShortcutFocusReason)
+        self.editor.ensureCursorVisible()
+
+    def update_edit_actions(self):
+        doc = self.editor.document()
+        writable = not self.editor.isReadOnly()
+        self.edit.setEnabled(writable)
+        self.undo.setEnabled(writable and doc.isUndoAvailable())
+        self.redo.setEnabled(writable and doc.isRedoAvailable())
+        for child in (self.note_icon, self.hint):
+            child.setVisible(doc.isEmpty() and not self.clip and not self.busy() and not self.editor.hasFocus())
+
     def text_changed(self):
         count = len(self.editor.toPlainText().strip())
         self.count.setText(f"{count:,} 字")
         self.copy.setEnabled(count > 0)
         self.save.setEnabled(count > 0 and not self.busy())
-        for child in (self.note_icon,self.hint):
-            child.setVisible(not count and self.editor.document().isEmpty() and not self.clip)
+        self.update_edit_actions()
 
     def settings_dialog(self):
         dialog = Preferences(self)
@@ -114,14 +141,14 @@ class Window(QMainWindow):
             self.vad = dialog.vad.currentData()
             self.prefs.setValue("vad", self.vad)
             self.mic_id = dialog.inputs.currentData()
-            for name, value in (("model",self.key), ("threads",self.threads), ("mic",self.mic_id)):
+            for name, value in (("modelVersion",self.key), ("threads",self.threads), ("mic",self.mic_id)):
                 self.prefs.setValue(name,value)
             self.message("设置已保存，下次转写时生效")
             self.refresh()
 
     def highlight(self, enabled):
         self.panel.dragging = enabled
-        self.prompt.setText("松开即可导入" if enabled else "拖放音频文件到这里")
+        self.prompt.setText("松开即可导入" if enabled else "拖入音频或视频")
         self.panel.update()
 
     def dragEnterEvent(self, event):
@@ -141,24 +168,27 @@ class Window(QMainWindow):
         event.acceptProposedAction()
         self.import_audio(Path(urls[0].toLocalFile()))
 
-    def open_file(self):
+    def import_subtitles(self):
+        self.open_file(subtitles=True)
+
+    def open_file(self, *, subtitles=False):
         if self.busy():
             return
-        filters = "音频文件 ("+" ".join("*."+x for x in FORMATS)+")"
-        path, _ = QFileDialog.getOpenFileName(self, "选择音频", "", filters)
+        filters = "音视频文件 ("+" ".join("*."+x for x in FORMATS)+")"
+        path, _ = QFileDialog.getOpenFileName(self, "选择音频或视频", "", filters)
         if path:
-            self.import_audio(Path(path))
+            self.import_audio(Path(path), subtitles=subtitles)
 
-    def import_audio(self, path, recorded=False):
+    def import_audio(self, path, subtitles=False):
         if self.busy():
             return
         if path.suffix.lower()[1:] not in FORMATS or not path.is_file():
-            self.message("无法导入，请选择本地 MP3、WAV、M4A 等音频文件。", True)
+            self.message("无法导入，请选择本地 MP4、MOV、MP3 或 WAV 等音视频文件。", True)
             return
-        if not recorded and not self.confirm():
+        if not self.confirm():
             return
         self.pending = Path(self.workspace.name)/(uuid4().hex+".wav")
-        self.recorded = recorded
+        self.subtitle_request = subtitles
         self.launch(convert, path, self.pending)
 
     def launch(self, operation, *args):
@@ -209,30 +239,39 @@ class Window(QMainWindow):
 
     def finished(self):
         job, self.job = self.job, None
+        show_studio, self.subtitle_request = self.subtitle_request, False
         job.deleteLater()
         if self.closing:
             self.close()
             return
         if not self.cancel.isEnabled():
+            show_studio = False
             self.message("已取消，保留原有内容")
         elif job.error:
+            show_studio = False
             self.message(job.error,True)
         elif isinstance(job.result, Clip):
             self.discard()
             self.clip = job.result
-            if self.recorded:
-                self.clip.title = time.strftime("录音 %Y-%m-%d %H-%M-%S.wav")
+            self.wave.duration_ms = round(self.clip.duration * 1000)
             self.wave.levels = self.clip.levels
             self.player.setSource(QUrl.fromLocalFile(str(self.clip.path)))
             self.position(0)
             self.message("音频已就绪")
         elif job.result:
+            self.subtitles = self.subtitle_source = None
             self.editor.setPlainText(job.result["cantonese"])
             self.editor.document().setModified(True)
             self.metadata = dict(audio=self.clip.title, duration=self.clip.duration, model=self.key)
-            self.metadata.update(vad=job.result["vad"], original_segments=job.result["original_segments"])
+            self.metadata.update(vad=job.result["vad"], original_segments=job.result["original_segments"],
+                                 speech_ms=job.result.get("speech_ms", []),
+                                 quiet_ms=job.result.get("quiet_ms",[]),
+                                 speaker_turns=job.result.get("speaker_turns",[]),
+                                 aligned=job.result.get("aligned",0))
             self.start.set_action("重新转写","wave")
-            self.message(f"已转写 {len(job.result['original_segments'])} 段，耗时 {time.monotonic()-self.started:.1f} 秒")
+            aligned = self.metadata["aligned"]
+            hint = f"，已对齐 {aligned} 段" if aligned else ""
+            self.message(f"已转写 {len(job.result['original_segments'])} 段{hint}，耗时 {time.monotonic()-self.started:.1f} 秒")
         else:
             self.message("没有识别到语音，请检查音量或在设置中关闭语音检测。", True)
         if job.operation == transcribe and not job.error and not job.isInterruptionRequested():
@@ -241,13 +280,17 @@ class Window(QMainWindow):
             self.start.set_action("继续转写","wave")
         if self.pending and (not self.clip or self.clip.path != self.pending):
             self.pending.unlink(missing_ok=True)
-        if job.operation == convert and self.recorded:
-            job.args[0].unlink(missing_ok=True)
         self.pending = None
         self.refresh()
+        if show_studio:
+            if job.operation == convert:
+                self.open_studio()
+            else:
+                self.show_studio()
 
-    def discard(self):
+    def discard(self, *, keep_text=False):
         self.cache.clear()
+        self.subtitles = self.subtitle_source = None
         self.player.stop()
         self.player.setSource(QUrl())
         if self.clip:
@@ -257,7 +300,8 @@ class Window(QMainWindow):
                 pass  # Windows multimedia may release the handle asynchronously.
         self.clip = None
         self.metadata = {}
-        self.editor.setPlainText("")
+        if not keep_text:
+            self.editor.setPlainText("")
         self.editor.setPlaceholderText("")
         self.start.set_action("开始转写","wave")
 
@@ -267,8 +311,45 @@ class Window(QMainWindow):
             self.message()
             self.refresh()
 
-    def recognize(self):
+    def has_full_segments(self):
+        return bool(self.metadata.get("original_segments")) and not self.metadata.get("partial_captions")
+
+    def open_studio(self):
+        if not self.clip or self.busy():
+            return
+        if self.subtitles is not None or self.has_full_segments():
+            self.show_studio()
+        elif self.start.isEnabled():
+            self.recognize(subtitles=True)
+        else:
+            self.message("请先安装语音识别模型。", True)
+
+    def show_studio(self):
+        self.player.pause()
+        text = self.editor.toPlainText()
+        if self.subtitles is not None and text != self.subtitle_source:
+            if confirm_action(self, "根据当前文字重新分段？", "重新分段会替换已有字幕和手动时间调整。",
+                              "重新分段", "保留字幕"):
+                self.subtitles = None
+        if self.subtitles is None:
+            duration = max(1,round(self.clip.duration*1000))
+            try:
+                cues = generate(self.metadata.get("original_segments", []), duration, text,
+                                self.metadata.get("speech_ms", []),self.metadata.get("quiet_ms",[]))
+            except ValueError as exc:
+                self.message(str(exc), True)
+                return
+            self.subtitles = CueTable(cues, duration)
+            self.subtitle_source = text
+        dialog = Studio(self, self.clip, self.subtitles)
+        dialog.exec()
+        dialog.deleteLater()
+        self.refresh()
+        self.message("字幕草稿已保留，可在「字幕工作台」继续编辑。")
+
+    def recognize(self, *, subtitles=False):
         if self.start.isEnabled() and self.confirm():
+            self.subtitle_request = subtitles
             key = (self.clip.path, self.key, self.threads, self.vad)
             if self.cache_key != key:
                 self.cache.clear()
@@ -302,61 +383,156 @@ class Window(QMainWindow):
             self.wave.update()
 
     def start_recording(self):
-        from PySide6.QtMultimedia import QAudioDevice
         if self.busy():
             return
-        device = (next((d for d in QMediaDevices.audioInputs() if bytes(d.id()).hex()==self.mic_id),
-                       QAudioDevice()) if self.mic_id else QMediaDevices.defaultAudioInput())
-        if device.isNull():
-            self.message("没有可用的麦克风，请连接设备并允许麦克风访问。",True)
+        devices = QMediaDevices.audioInputs()
+        device = (next((d for d in devices if bytes(d.id()).hex() == self.mic_id), None)
+                  if self.mic_id else QMediaDevices.defaultAudioInput())
+        if not device or device.isNull():
+            self.message("没有可用的麦克风，请检查录音权限或在设置中更换设备。", True)
             return
-        if not self.confirm():
+        self.begin_live(device)
+
+    def begin_live(self, device):
+        if self.busy() or not self.confirm():
             return
         self.player.stop()
-        self.record_path = Path(self.workspace.name)/(uuid4().hex+".wav")
-        self.keep = False
-        self.rec_time.setText("00:00")
-        self.message()
-        self.mic_input = QAudioInput(device)
-        self.session.setAudioInput(self.mic_input)
-        fmt = QMediaFormat(QMediaFormat.Wave)
-        fmt.setAudioCodec(QMediaFormat.AudioCodec.Wave)
-        self.recorder.setMediaFormat(fmt)
-        self.recorder.setOutputLocation(QUrl.fromLocalFile(str(self.record_path)))
-        self.refresh()
-        self.recorder.record()
-        QTimer.singleShot(2000, self.check_recorder)
-
-    def check_recorder(self):
-        if self.record_path and self.recorder.recorderState() == QMediaRecorder.StoppedState:
-            self.record_error()
-
-    def finish_recording(self, keep):
-        self.keep = keep
-        self.recorder.stop()
-        if self.recorder.recorderState() == QMediaRecorder.StoppedState:
-            self.record_state(QMediaRecorder.StoppedState)
-
-    def record_error(self, *_):
-        self.finish_recording(False)
-        self.message("录音失败，请检查麦克风权限、输入设备和磁盘空间。", True)
-
-    def record_state(self, state):
-        if state == QMediaRecorder.StoppedState and self.record_path:
-            path, self.record_path = self.record_path, None
-            self.session.setAudioInput(None)
-            self.mic_input = None
+        self.backup = (self.editor.toPlainText(), self.editor.document().isModified())
+        path = Path(self.workspace.name)/(uuid4().hex+".wav")
+        try:
+            session = LiveSession(self.runtime, self.key, self.threads, self.vad, path)
+            self.live = session
+            session.done.connect(self.live_done)
+            session.caption_error.connect(self.caption_failed)
+            session.tick.connect(self.live_tick)
+            session.decoder.caption.connect(self.live_caption)
+            ready = self.runtime.ready(self.key)
+            self.captions.setEnabled(ready)
+            self.captions.setChecked(ready)
+            self.live_finish.setEnabled(True)
+            self.live_cancel.setEnabled(True)
+            self.editor.clear()
+            self.live_tick(0)
+            self.recording_hint()
+            self.message()
             self.refresh()
-            if self.keep and not self.closing:
-                if path.exists() and path.stat().st_size > 44:
-                    self.import_audio(path, recorded=True)
-                else:
-                    self.message("未录到声音，请检查麦克风并重试。", True)
+            session.start(device, captions=ready)
+        except Exception as exc:
+            if self.live:
+                self.live.error = f"启动录音失败（{type(exc).__name__}），请检查设备或依赖。"
+                running = self.live.decoder.isRunning()
+                self.live.stop(True)
+                if not running:
+                    self.live_done()
             else:
-                try:
-                    path.unlink(missing_ok=True)
-                except PermissionError:
-                    pass
+                self.message("录音组件不可用，请检查桌面依赖。", True)
+
+    def recording_hint(self):
+        enabled = self.captions.isChecked()
+        self.interim.setText("请开始说粤语…" if enabled else "仅录音")
+        self.live_status.setText(("已确认的语句会写入下方，可直接校对" if enabled else
+                                  "录音不会中断，结束后可转写完整音频") if self.captions.isEnabled()
+                                 else "识别模型不可用，仍可继续录音")
+
+    def caption_failed(self, message):
+        if not self.live or self.live.stopped:
+            return
+        self.captions.setChecked(False)
+        self.captions.setEnabled(False)
+        self.interim.setText("仅录音")
+        self.live_status.setText("实时字幕不可用，录音继续。结束后可完整转写。")
+        self.refresh()
+        self.message(message, True)
+
+    def toggle_captions(self, enabled):
+        if not self.live or self.live.stopped:
+            return
+        try:
+            self.live.set_captions(enabled)
+        except (ValueError, ImportError) as exc:
+            self.captions.setChecked(False)
+            self.message(f"实时字幕不可用，录音继续。{exc}", True)
+        self.recording_hint()
+        self.refresh()
+
+    def live_tick(self, seconds):
+        self.live_clock.setText("●  正在录音    "+clock(seconds))
+        self.meter.set_levels(self.live.levels[-48:] if self.live else [])
+
+    def live_caption(self, text, final, delay, start=0):
+        if not self.live or self.live.cancelled:
+            return
+        if final and text:
+            # Insert at the end without moving a user's selection in an earlier sentence.
+            previous = self.editor.textCursor()
+            anchor, position = previous.anchor(), previous.position()
+            follow = previous.atEnd() and not previous.hasSelection()
+            cursor = QTextCursor(self.editor.document())
+            cursor.movePosition(QTextCursor.End)
+            last = cursor.block().text()[-1:]
+            separator = " " if last and last.isascii() and last.isalnum() and text[0].isascii() and text[0].isalnum() else ""
+            cursor.beginEditBlock()
+            cursor.insertText(separator + text)
+            cursor.endEditBlock()
+            if follow:
+                self.editor.setTextCursor(cursor)
+                self.editor.ensureCursorVisible()
+            else:
+                previous.setPosition(anchor)
+                previous.setPosition(position, QTextCursor.KeepAnchor)
+                self.editor.setTextCursor(previous)
+        if self.live.stopped or not self.captions.isChecked() or start < self.live.caption_start:
+            return
+        msg = "等待下一句…" if final else text or "正在聆听…"
+        self.interim.setText(self.interim.fontMetrics().elidedText(msg, Qt.ElideLeft, max(240,self.panel.width()-90)))
+        self.live_status.setText(f"{'已确认' if final else '临时字幕'}    ·    识别延迟 {delay:.1f} 秒")
+
+    def stop_live(self, cancel):
+        if self.live:
+            self.captions.setEnabled(False)
+            self.live_finish.setEnabled(False)
+            self.live_cancel.setEnabled(not cancel)
+            self.live_clock.setText("已停止收音")
+            self.interim.setText("正在取消…" if cancel else "正在保存录音…")
+            self.live.stop(cancel)
+
+    def live_done(self):
+        session, self.live = self.live, None
+        if not session:
+            return
+        session.deleteLater()
+        if self.closing:
+            self.close()
+            return
+        decoder = session.decoder
+        error = session.error or decoder.error
+        has_text = bool(self.editor.toPlainText().strip())
+        if session.cancelled or not session.samples:
+            session.path.unlink(missing_ok=True)
+            self.editor.setPlainText(self.backup[0])
+            self.editor.document().setModified(self.backup[1])
+            self.message(error or ("已取消，保留原有内容" if session.cancelled else "未收到录音，已保留原有内容"), bool(error))
+        else:
+            self.discard(keep_text=True)
+            self.clip = session.clip(time.strftime("录音 %Y-%m-%d %H-%M-%S.wav"))
+            self.wave.duration_ms = round(self.clip.duration * 1000)
+            self.wave.levels = self.clip.levels
+            self.player.setSource(QUrl.fromLocalFile(str(self.clip.path)))
+            self.position(0)
+            self.editor.document().setModified(has_text)
+            self.metadata = dict(audio=self.clip.title, duration=self.clip.duration, model=self.key,
+                                 vad=self.vad, live=bool(decoder.segments), partial_captions=session.uncaptioned or bool(error),
+                                 first_caption_ms=decoder.first_ms,
+                                 original_segments=decoder.segments)
+            if session.uncaptioned or error or not decoder.segments:
+                self.start.set_action("完整转写" if decoder.segments else "开始转写","wave")
+                note = "保留了部分实时字幕，可完整转写录音" if decoder.segments else "录音已就绪，可播放或开始转写"
+            else:
+                self.start.set_action("重新转写","wave")
+                note = f"录音已完成，共 {len(decoder.segments)} 段实时字幕"
+            self.message(error or note, bool(error))
+        self.backup = None
+        self.refresh()
 
     def copy_text(self):
         QApplication.clipboard().setText(self.editor.toPlainText())
@@ -365,7 +541,8 @@ class Window(QMainWindow):
     def save_text(self):
         if not self.save.isEnabled():
             return
-        path, kind = QFileDialog.getSaveFileName(self,"导出转写结果",Path(self.clip.title).stem+".txt",
+        stem = Path(self.clip.title).stem if self.clip else "YueSense 文本"
+        path, kind = QFileDialog.getSaveFileName(self,"导出转写结果",stem+".txt",
                                                 "文本文件 (*.txt);;JSON 文件 (*.json)")
         if not path:
             return
@@ -373,7 +550,8 @@ class Window(QMainWindow):
         suffix = ".json" if "*.json" in kind else ".txt"
         if dest.suffix.lower() not in (".txt",".json") or (suffix == ".json" and dest.suffix.lower()==".txt"):
             dest = dest.with_suffix(suffix)
-            if dest.exists() and QMessageBox.question(self,"文件已存在","要覆盖同名文件吗？") != QMessageBox.Yes:
+            if dest.exists() and not confirm_action(self, "覆盖同名文件？", "已有文件的内容将被替换。",
+                                                    "覆盖文件", "取消"):
                 return
         try:
             export_text(dest,self.editor.toPlainText(),self.metadata)
@@ -385,19 +563,24 @@ class Window(QMainWindow):
 
     def closeEvent(self, event):
         if not self.closing:
-            if self.record_path and QMessageBox.question(self,"停止录音","退出会放弃当前录音，确定退出吗？") != QMessageBox.Yes:
+            if self.live:
+                if confirm_action(self, "退出录音？", "退出后将丢失本次录音和实时字幕。",
+                                  "放弃并退出", "继续录音"):
+                    self.closing = True
+                    self.stop_live(True)
                 event.ignore()
                 return
             if not self.confirm():
                 event.ignore()
                 return
         self.closing = True
+        if self.live:
+            event.ignore()
+            return
         if self.job:
             self.stop_job()
             event.ignore()
             return
-        if self.record_path:
-            self.finish_recording(False)
         self.player.stop()
         self.player.setSource(QUrl())
         self.workspace.cleanup()
@@ -408,12 +591,61 @@ def main():
     app = QApplication(sys.argv)
     app.setApplicationName("YueSense")
     window = Window()
-    if len(sys.argv) == 3 and sys.argv[1] == "--check-audio":
+    if len(sys.argv) == 3 and sys.argv[1] in ("--check-audio", "--check-live", "--check-subtitles"):
         # Local deployment check without starting the microphone or showing a window.
         try:
             target = Path(window.workspace.name) / "check.wav"
             clip = convert(Path(sys.argv[2]), target, lambda *_: None, lambda: False)
+            if sys.argv[1] == "--check-subtitles":
+                from ..subtitles import render
+                data = transcribe(window.runtime, window.key, 6, clip.path, lambda *_: None, lambda: False)
+                duration = round(clip.duration * 1000)
+                cues = generate(data["original_segments"], duration, speech=data.get("speech_ms", []),
+                                quiet=data.get("quiet_ms", []))
+                if not cues:
+                    return 2
+                studio = Studio(window, clip, CueTable(cues, duration))
+                try:
+                    studio.output.setMuted(True)
+                    studio.player.play()
+                    deadline = time.monotonic() + 10
+                    while clip.video and studio.video.image is None and time.monotonic() < deadline:
+                        app.processEvents()
+                        time.sleep(.02)
+                    if clip.video and studio.video.image is None:
+                        return 2
+                    studio.position(cues[0].start)
+                    if studio.caption.text() != studio.labeled(cues[0]):
+                        return 2
+                    for kind in ("srt", "vtt", "ass", "txt"):
+                        dest = target.with_suffix("." + kind)
+                        export_text(dest, render(cues, kind, duration), {})
+                        if not dest.stat().st_size:
+                            return 2
+                    return 0
+                finally:
+                    studio.close()
+            if sys.argv[1] == "--check-live":
+                import wave
+                window.begin_live(None)
+                started = time.monotonic()
+                with wave.open(str(target)) as wav:
+                    while window.live and (chunk := wav.readframes(640)):
+                        window.live.feed(chunk)
+                        app.processEvents()
+                        time.sleep(max(0, started+wav.tell()/16000-time.monotonic()))
+                window.stop_live(False)
+                while window.live:
+                    app.processEvents()
+                    time.sleep(0.01)
+                ok = window.metadata.get("live") and window.editor.toPlainText()
+                window.editor.document().setModified(False)
+                return 0 if ok else 2
+            if not window.runtime.ready(window.key):
+                return 2
             for key in MODELS:
+                if not window.runtime.ready(key):
+                    continue
                 if not transcribe(window.runtime, key, 6, clip.path, lambda *_: None, lambda: False):
                     return 2
             return 0
@@ -423,6 +655,12 @@ def main():
                 traceback.print_exception(exc, file=log)
             return 1
         finally:
+            if window.live:
+                window.stop_live(True)
+                while window.live:
+                    app.processEvents()
+                    time.sleep(0.01)
+            window.editor.document().setModified(False)
             window.close()
     screen = app.primaryScreen().availableGeometry()
     window.resize(min(screen.width()-32,1000),min(screen.height()-40,750))

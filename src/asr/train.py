@@ -83,7 +83,12 @@ def train_model(args, train, dev):
         base.gradient_checkpointing_enable(gradient_checkpointing_kwargs={"use_reentrant": False})
     config = peft.LoraConfig(r=8, lora_alpha=16, lora_dropout=0.05,
                              target_modules=["q_proj", "v_proj"], bias="none")
-    model = peft.get_peft_model(base, config).to(device)
+    if args.init_adapter:
+        model = peft.PeftModel.from_pretrained(
+            base, str(args.init_adapter), is_trainable=True, local_files_only=True
+        ).to(device)
+    else:
+        model = peft.get_peft_model(base, config).to(device)
     parameters = [p for p in model.parameters() if p.requires_grad]
     optimizer = torch.optim.AdamW(parameters, lr=args.lr)
     scaler = torch.amp.GradScaler("cuda", enabled=amp, init_scale=128)
@@ -102,6 +107,11 @@ def train_model(args, train, dev):
                     device=torch.cuda.get_device_name() if amp else device,
                     model_sha256=fingerprint.hexdigest(),
                     trainable=sum(p.numel() for p in parameters))
+    if args.init_adapter:
+        metadata["init_sha256"] = hashlib.sha256(
+            (args.init_adapter / "adapter_model.safetensors").read_bytes()).hexdigest()
+    else:
+        metadata.pop("init_adapter", None)
     print(metadata, flush=True)
 
     def features(rows):

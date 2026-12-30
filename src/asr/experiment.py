@@ -11,6 +11,7 @@ def options(argv=None):
     parser.add_argument("manifest", type=Path, nargs="?")
     parser.add_argument("--model", type=Path, default=Path("models/whisper-base"))
     parser.add_argument("--out", type=Path)
+    parser.add_argument("--init-adapter", type=Path, help="Initialize trainable LoRA weights with a fresh optimizer")
     parser.add_argument("--smoke", action=argparse.BooleanOptionalAction, default=False)
     parser.add_argument("--tensorboard", action=argparse.BooleanOptionalAction, default=False)
     parser.add_argument("--deterministic", action=argparse.BooleanOptionalAction, default=False)
@@ -38,7 +39,7 @@ def options(argv=None):
         if not isinstance(config, dict):
             parser.error("Expected a YAML mapping")
         for key, value in config.items():
-            if key in ("manifest", "model", "out"):
+            if key in ("manifest", "model", "out", "init_adapter"):
                 if not isinstance(value, str) or not value.strip():
                     parser.error(f"Expected a path for {key}")
                 config[key] = Path(value)
@@ -64,6 +65,9 @@ def options(argv=None):
     if args.pause_after is not None and args.pause_after < 1:
         parser.error("pause-after must be positive")
     if not args.check_only:
+        if args.init_adapter and not all((args.init_adapter / name).is_file()
+                                         for name in ("adapter_config.json", "adapter_model.safetensors")):
+            parser.error("Expected an existing local LoRA adapter with safetensors weights")
         if not args.out or not args.model.is_dir():
             parser.error("Specify --out and an existing local --model")
         if args.resume and not (args.out / "last.pt").is_file():
@@ -102,7 +106,7 @@ def report(out, history, status, total):
     if evaluated:
         best = min(evaluated, key=lambda r: r["dev"]["cer"])
         original = json.loads((out / "baseline.json").read_text(encoding="utf-8"))
-        lines.append(f"底座 CER {original['cer']:.2%}，最佳微调 CER {best['dev']['cer']:.2%}"
+        lines.append(f"训练前 CER {original['cer']:.2%}，最佳微调 CER {best['dev']['cer']:.2%}"
                      f"（第 {best['epoch']} 轮）。")
     else:
         lines.append("尚无独立验证结果，训练损失不能用于判断泛化能力。")

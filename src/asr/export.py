@@ -41,7 +41,12 @@ def export(run, out, tools):
     device = "cuda" if torch.cuda.is_available() else "cpu"
     adapter.to(device).eval()
     root = Path(config["manifest"]).parent
-    clips = heldout(root, 20)
+    if config.get("init_adapter"):
+        from ..dataset import read_rows, select_split
+        dev = select_split(read_rows(config["manifest"], "manifest"), "dev")
+        clips = dict(list(dev.items())[:10] + list(dev.items())[-10:])
+    else:
+        clips = heldout(root, 20)
     audio = [np.frombuffer(read_audio(root, row), dtype="<i2").astype("float32")/32768
              for row in clips.values()]
     inputs = processor.feature_extractor(audio, sampling_rate=16000, return_tensors="pt",
