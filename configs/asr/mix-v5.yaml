@@ -1,0 +1,14 @@
+﻿manifest: data/mix-v5.jsonl
+model: models/whisper-base
+init_adapter: runs/gz-v4-local/adapter
+epochs: 2
+batch_size: 8
+eval_batch_size: 12
+accumulate: 2
+checkpointing: false
+lr: 0.00001
+seed: 505
+schedule: linear
+warmup_ratio: 0.05
+save_every: 20
+patience: 1

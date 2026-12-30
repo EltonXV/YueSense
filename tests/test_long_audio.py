@@ -11,6 +11,29 @@ from src.cli import parser
 
 
 class LongAudioTests(unittest.TestCase):
+    def test_context_keeps_caption_pauses(self):
+        from src.asr.long_audio import context_windows
+        spans = [(RATE, 5*RATE), (5*RATE+RATE//4, 9*RATE)]
+        speech = []
+        actual = list(context_windows(spans, [], 20*RATE, speech))
+        self.assertEqual(actual, [(RATE, 9*RATE)])
+        self.assertEqual(speech, [(1000,5000), (5250,9000)])
+
+    def test_quiet_hangover_does_not_bridge_utterances(self):
+        from src.asr.long_audio import context_windows
+        spans = [(0, 4*RATE), (5*RATE, 5*RATE+9600), (6*RATE, 10*RATE)]
+        speech = []
+        actual = list(context_windows(spans, [(5*RATE,6*RATE)], 20*RATE, speech))
+        self.assertEqual(actual, [spans[0],(5*RATE,10*RATE)])
+        self.assertEqual(speech, [(0,4000),(6000,10000)])
+
+    def test_short_tail_preserved_without_crossing_quiet(self):
+        from src.asr.long_audio import context_windows
+        spans = [(0, 4*RATE), (5*RATE, 5*RATE+9600), (6*RATE, 10*RATE)]
+        actual = list(context_windows(spans, [(5*RATE+8000,6*RATE+6400)], 20*RATE, []))
+        self.assertEqual(actual, [(0,spans[1][1]),spans[2]])
+        self.assertEqual(list(context_windows([], [], 20*RATE, [])), [])
+
     def setUp(self):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
@@ -34,6 +57,21 @@ class LongAudioTests(unittest.TestCase):
         self.assertTrue(all(0 < end-start <= LIMIT for start, end in spans))
         for a, b in zip(spans, spans[1:]):
             self.assertEqual(a[1]-b[0], OVERLAP)
+
+    @unittest.skipUnless(importlib.util.find_spec("webrtcvad"), "requires WebRTC")
+    def test_pause_context_only_in_balanced_long_audio(self):
+        from unittest.mock import patch
+        from src.asr.long_audio import plan
+        flags = [True]*100 + [False]*24 + [True]*100 + [False]*276
+        with wave.open(str(self.audio),"wb") as f:
+            f.setparams((1,2,RATE,0,"NONE",""))
+            f.writeframes(b"\x80\x00"*480*224 + bytes(480*2*276))
+        for mode, expected in (("balanced",1),("strict",2)):
+            with wave.open(str(self.audio)) as f, patch("webrtcvad.Vad.is_speech",side_effect=flags):
+                speech = []
+                spans = plan(f,mode,lambda:None,lambda *_:None,speech)
+                self.assertEqual(len(spans),expected)
+                self.assertEqual(len(speech),2)
 
     @unittest.skipUnless(importlib.util.find_spec("webrtcvad"), "requires WebRTC")
     def test_real_vad_silence_and_padding(self):
