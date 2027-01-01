@@ -6,8 +6,6 @@ from importlib.metadata import distribution
 import subprocess
 import sys
 
-from PySide6.QtWidgets import QApplication
-from src.desktop.widgets import mark
 from src.desktop.app import main as desktop_entry  # Fail before packaging on import errors.
 
 parser = argparse.ArgumentParser()
@@ -26,11 +24,7 @@ if options.local_comparison:
     with (options.weights / "q8_0.bin").open("rb") as weights:
         if file_digest(weights, "sha256").hexdigest() != "d6e47a2d62a953c3ec887292acd3c13c8be464a989644ad3122a8ec9b4dfce0e":
             raise ValueError("Unverified daily model. Review long-recording regressions before changing the pin.")
-app = QApplication([])
-icon = Path("build/YueSense.ico")
-icon.parent.mkdir(exist_ok=True)
-if not mark().save(str(icon), "ICO"):
-    raise RuntimeError("Cannot write application icon")
+icon = Path("assets/brand/YueSense.ico").resolve(strict=True)
 
 name = "YueSense"
 out = options.distpath / name
@@ -41,8 +35,9 @@ models = Path("models/yuesense-cv21")
 files = [tools / n for n in ("whisper-cli.exe", "whisper.dll", "ggml.dll", "ggml-base.dll", "ggml-cpu.dll")]
 files.extend(tools.glob("*LICENSE.txt"))
 files.extend(models.glob("LICENSE-*.txt"))
-args = ["--name", name, "--onedir", "--console" if options.console else "--windowed", "--icon", str(icon.resolve()),
-        "--specpath", "build", "--log-level", "WARN", "--collect-all", "av"]
+args = ["--name", name, "--onedir", "--console" if options.console else "--windowed", "--icon", str(icon),
+        "--add-data", f"{icon};src/brand",
+        "--specpath", "build", "--log-level", "WARN", "--collect-all", "av", "--collect-all", "imageio_ffmpeg"]
 # WebRTC's Python < 3.8 fallback imports pkg_resources. Including that unused
 # branch pulls in setuptools' runtime hook and a partial vendored backports.
 args += ["--exclude-module", "pkg_resources", "--exclude-module", "setuptools"]

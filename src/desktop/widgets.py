@@ -1,4 +1,5 @@
 import math
+from pathlib import Path
 from PySide6.QtCore import Qt, QVariantAnimation, QRectF, QSize, Signal, QPointF, QEasingCurve
 from PySide6.QtGui import QBrush, QLinearGradient, QPainterPath, QColor, QIcon, QPainter, QPen, QPixmap
 from PySide6.QtSvg import QSvgRenderer
@@ -44,22 +45,15 @@ def glyph(name, color="#1262CC", size=20):
 
 
 def mark():
-    pix = QPixmap(128, 128)
-    pix.fill(Qt.transparent)
-    p = QPainter(pix)
-    p.setRenderHint(QPainter.Antialiasing)
-    p.setPen(Qt.NoPen)
-    gradient = QLinearGradient(12, 0, 116, 128)
-    gradient.setColorAt(0, QColor("#42B8FF"))
-    gradient.setColorAt(.58, QColor("#066AF2"))
-    gradient.setColorAt(1, QColor("#4354E4"))
-    p.setBrush(gradient)
-    p.drawRoundedRect(0, 0, 128, 128, 34, 34)
-    for i, h in enumerate([26, 58, 84, 46, 30]):
-        p.setBrush(QColor("#D9F4FF" if i in (0, 4) else "#FFFFFF"))
-        p.drawRoundedRect(23+i*18, 64-h//2, 10, h, 5, 5)
-    p.end()
-    return pix
+    """Load the same multi-resolution icon in source, wheel and Windows builds."""
+    root = Path(__file__).resolve().parents[1]
+    path = root / "brand" / "YueSense.ico"
+    if not path.is_file():
+        path = root.parent / "assets" / "brand" / "YueSense.ico"
+    icon = QIcon(str(path))
+    if not icon.availableSizes():
+        raise RuntimeError(f"无法加载应用图标 {path}")
+    return icon
 
 
 def label(text="", style="", icon=None, size=18, color="#1262CC"):
@@ -75,13 +69,33 @@ class Choice(QComboBox):
     """Draw an explicit indicator independent of the OS palette."""
     def paintEvent(self, event):
         super().paintEvent(event)
+        draw_choice_arrow(self)
+
+
+def draw_choice_arrow(widget):
+    p = QPainter(widget)
+    p.setRenderHint(QPainter.Antialiasing)
+    p.setPen(QPen(QColor("#0858BD"), 2, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+    x, y = widget.width()-20, widget.height()//2
+    dy = -2 if widget.view().isVisible() else 2
+    p.drawPolyline([QPointF(x-5,y-dy), QPointF(x,y+dy), QPointF(x+5,y-dy)])
+    p.end()
+
+
+class CheckOption(QCheckBox):
+    """Preserve checkbox semantics with a visible on/off indicator on dark Windows palettes."""
+    def paintEvent(self, event):
+        super().paintEvent(event)
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing)
-        p.setPen(QPen(QColor("#0858BD"), 2, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
-        x, y = self.width()-20, self.height()//2
-        dy = -2 if self.view().isVisible() else 2
-        p.drawPolyline([QPointF(x-5,y-dy), QPointF(x,y+dy), QPointF(x+5,y-dy)])
-        p.end()
+        p.translate(1, (self.height()-18)//2)
+        p.setPen(QPen(QColor("#0566D9" if self.hasFocus() or self.isChecked() else "#8996AB"), 1.5))
+        p.setBrush(QColor("#0566D9" if self.isChecked() else "#FFFFFF"))
+        p.drawRoundedRect(0,0,18,18,5,5)
+        if self.isChecked():
+            p.setPen(QPen(Qt.white, 2))
+            p.drawLine(4,9,8,13)
+            p.drawLine(8,13,14,5)
 
 
 class Button(QPushButton):

@@ -11,8 +11,12 @@ from PySide6.QtWidgets import QApplication, QFileDialog, QMainWindow
 from PySide6.QtMultimedia import (QAudioOutput, QMediaDevices, QMediaPlayer)
 
 from .jobs import Job
+from .widgets import mark
+from .projects import read_project, backups
 from .live import LiveSession
 from .studio import CueTable, Studio
+from ..corrections import suggest
+from ..asr.confidence import cue_scores
 from ..subtitles import generate
 from .service import Clip, FORMATS, MODELS, Runtime, convert, transcribe, export_text
 from .view import Preferences, confirm_action, setup, MUTED
@@ -37,6 +41,7 @@ class Window(QMainWindow):
         self.cache_key = None
         self.workspace = tempfile.TemporaryDirectory(prefix="yuesense-", ignore_cleanup_errors=True)
         self.clip = self.job = self.pending = None
+        self.pending_project = None
         self.live = None
         self.subtitles = None
         self.subtitle_request = False
@@ -46,6 +51,9 @@ class Window(QMainWindow):
         self.player = QMediaPlayer(self)
         self.output = QAudioOutput(self)
         self.player.setAudioOutput(self.output)
+        self.suggestion_timer = QTimer(self)
+        self.suggestion_timer.setSingleShot(True)
+        self.suggestion_timer.timeout.connect(self.update_suggestions)
         setup(self)
         self.player.positionChanged.connect(self.position)
         self.player.playbackStateChanged.connect(self.playback_changed)
@@ -68,7 +76,7 @@ class Window(QMainWindow):
         self.notice.setText(text)
 
     def confirm(self):
-        if self.subtitles is not None and self.subtitles.saved != self.subtitles.cues:
+        if self.subtitles is not None and self.subtitles.dirty():
             return confirm_action(self, "放弃未导出的字幕？", "本次操作会丢失当前字幕修改和未导出的转写内容。",
                                   "放弃修改", "继续编辑")
         if not self.editor.document().isModified():
@@ -89,6 +97,7 @@ class Window(QMainWindow):
             page.setVisible(page is active)
         self.panel.empty = active is self.welcome
         self.panel.update()
+        self.projects_btn.setEnabled(not self.busy())
         self.settings_btn.setEnabled(not self.busy())
         self.start.setEnabled(ready and bool(self.clip) and not self.busy())
         self.subtitle_import.setEnabled(ready and not self.busy())
@@ -126,9 +135,20 @@ class Window(QMainWindow):
         for child in (self.note_icon, self.hint):
             child.setVisible(doc.isEmpty() and not self.clip and not self.busy() and not self.editor.hasFocus())
 
+    def update_suggestions(self):
+        if not self.busy():
+            text = self.editor.toPlainText()
+            total = sum(1 for _ in suggest(text))
+            self.correct.set_action(f"纠错建议 · {total}" if total else "纠错建议", "pen")
+
     def text_changed(self):
         count = len(self.editor.toPlainText().strip())
         self.count.setText(f"{count:,} 字")
+        self.correct.setEnabled(count > 0 and not self.busy())
+        self.suggestion_timer.stop()
+        self.correct.set_action("纠错建议", "pen")
+        if self.correct.isEnabled() and count <= 50000:
+            self.suggestion_timer.start(400)
         self.copy.setEnabled(count > 0)
         self.save.setEnabled(count > 0 and not self.busy())
         self.update_edit_actions()
@@ -179,15 +199,45 @@ class Window(QMainWindow):
         if path:
             self.import_audio(Path(path), subtitles=subtitles)
 
+    def choose_project(self, restore=False):
+        if self.busy():
+            return
+        if restore and not backups().is_dir():
+            self.message("还没有自动备份。请先在字幕工作台编辑并保存。")
+            return
+        path, _ = QFileDialog.getOpenFileName(self, "恢复自动备份" if restore else "打开工程",
+            str(backups()) if restore else "", "YueSense 工程 (*.yuesense)")
+        if path:
+            self.import_audio(Path(path))
+
     def import_audio(self, path, subtitles=False):
         if self.busy():
             return
+        project = None
+        if path.suffix.lower()==".yuesense":
+            try:
+                project = read_project(path)
+                source = project["source"]
+                if not source.is_file() or source.stat().st_size!=project["bytes"]:
+                    selected, _ = QFileDialog.getOpenFileName(self,"原媒体已移动，请重新选择原文件",str(path.parent),
+                        "音视频 ("+" ".join("*."+x for x in FORMATS)+")")
+                    if not selected:
+                        return
+                    source = Path(selected)
+                    if source.stat().st_size!=project["bytes"]:
+                        raise ValueError("媒体大小与工程记录不一致，请选择原文件。")
+                project["path"] = path
+                path = source
+            except (OSError,ValueError) as exc:
+                self.message(str(exc) if isinstance(exc,ValueError) else "无法读取工程或原媒体文件。",True)
+                return
         if path.suffix.lower()[1:] not in FORMATS or not path.is_file():
             self.message("无法导入，请选择本地 MP4、MOV、MP3 或 WAV 等音视频文件。", True)
             return
         if not self.confirm():
             return
         self.pending = Path(self.workspace.name)/(uuid4().hex+".wav")
+        self.pending_project = project
         self.subtitle_request = subtitles
         self.launch(convert, path, self.pending)
 
@@ -240,6 +290,9 @@ class Window(QMainWindow):
     def finished(self):
         job, self.job = self.job, None
         show_studio, self.subtitle_request = self.subtitle_request, False
+        project, self.pending_project = self.pending_project, None
+        if project and isinstance(job.result, Clip) and round(job.result.duration*1000)!=project["duration"]:
+            job.error = "媒体时长与工程不一致，请重新选择原文件。"
         job.deleteLater()
         if self.closing:
             self.close()
@@ -258,6 +311,19 @@ class Window(QMainWindow):
             self.player.setSource(QUrl.fromLocalFile(str(self.clip.path)))
             self.position(0)
             self.message("音频已就绪")
+            if project:
+                model = CueTable(project["cues"],project["duration"])
+                model.past = project["past"]
+                model.scores = project["scores"]
+                model.style = model.saved_style = project["style"]
+                model.show_names = model.saved_names = project["names"]
+                model.playhead = project["position"]
+                if project["path"].parent != backups():
+                    model.project_path = project["path"]
+                self.subtitles = model
+                self.subtitle_source = project["transcript"]
+                self.editor.setPlainText(self.subtitle_source)
+                show_studio = True
         elif job.result:
             self.subtitles = self.subtitle_source = None
             self.editor.setPlainText(job.result["cantonese"])
@@ -283,7 +349,9 @@ class Window(QMainWindow):
         self.pending = None
         self.refresh()
         if show_studio:
-            if job.operation == convert:
+            if project:
+                self.show_studio()
+            elif job.operation == convert:
                 self.open_studio()
             else:
                 self.show_studio()
@@ -340,7 +408,9 @@ class Window(QMainWindow):
                 self.message(str(exc), True)
                 return
             self.subtitles = CueTable(cues, duration)
+            self.subtitles.scores = cue_scores(cues,self.metadata.get("original_segments",[]))
             self.subtitle_source = text
+        self.subtitles.transcript = text
         dialog = Studio(self, self.clip, self.subtitles)
         dialog.exec()
         dialog.deleteLater()
@@ -588,8 +658,12 @@ class Window(QMainWindow):
 
 
 def main():
+    if sys.platform == "win32":
+        import ctypes
+        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("YueSense.Desktop")
     app = QApplication(sys.argv)
     app.setApplicationName("YueSense")
+    app.setWindowIcon(mark())
     window = Window()
     if len(sys.argv) == 3 and sys.argv[1] in ("--check-audio", "--check-live", "--check-subtitles"):
         # Local deployment check without starting the microphone or showing a window.
@@ -617,6 +691,10 @@ def main():
                     studio.position(cues[0].start)
                     if studio.caption.text() != studio.labeled(cues[0]):
                         return 2
+                    if clip.video:
+                        from .video_export import burn_video
+                        burn_video(clip.video, target.with_suffix(".mp4"), studio.export_cues(),
+                                   duration, lambda *_: None, lambda: False)
                     for kind in ("srt", "vtt", "ass", "txt"):
                         dest = target.with_suffix("." + kind)
                         export_text(dest, render(cues, kind, duration), {})
