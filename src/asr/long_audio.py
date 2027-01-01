@@ -289,6 +289,9 @@ class Segmented:
                         out.setparams((1, 2, RATE, 0, "NONE", ""))
                         out.writeframes(pcm)
                     cache[key] = _join(self.recognize(path))
+                    score = getattr(self.recognize,"last_score",None)
+                    if isinstance(score,tuple):
+                        cache[(key,"score")] = score
                 return cache[key]
 
             for index, (start, end) in enumerate(spans):
@@ -327,6 +330,9 @@ class Segmented:
                     if text:
                         self.segments.append(dict(start_ms=a*1000//RATE,
                                                   end_ms=b*1000//RATE,text=text))
+                        score = cache.get(((identity,a,b),"score"))
+                        if score:
+                            self.segments[-1]["token_score"] = score
                         if self.neural:
                             self.check()
                             self.progress("粤语字幕强制对齐",pct)

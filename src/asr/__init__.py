@@ -1,5 +1,6 @@
 """Local whisper.cpp backend for canonical WAV files."""
 import json
+from .confidence import token_scores
 import os
 from pathlib import Path
 import shutil
@@ -41,8 +42,11 @@ class WhisperCpp:
         self.executable = executable
         self.threads = threads
         self.runner = runner
+        self.with_scores = False
+        self.last_score = None
 
     def __call__(self, audio):
+        self.last_score = None
         audio = Path(audio).resolve()
         if not self.model.is_file():
             raise FileNotFoundError(f"缺少 whisper.cpp 权重 {self.model}")
@@ -79,7 +83,7 @@ class WhisperCpp:
                 exe = str(Path(exe).resolve())
             command = [exe, "-m", native_path(self.model.resolve(), "model.bin"),
                        "-f", native_path(audio, "input.wav"),
-                       "-l", "zh", "-oj", "-nt", "-ng", "-t", str(self.threads), "-bs", "1",
+                       "-l", "zh", "-ojf" if self.with_scores else "-oj", "-nt", "-ng", "-t", str(self.threads), "-bs", "1",
                        "-bo", "1", "-nf", "-of", "result"]
             if self.runner:
                 result = self.runner(command, folder)
@@ -91,4 +95,6 @@ class WhisperCpp:
             if not prefix.with_suffix(".json").exists():
                 raise RuntimeError(f"whisper-cli 未生成转写文件 {result.stderr[-500:]}")
             payload = json.loads(prefix.with_suffix(".json").read_text(encoding="utf-8-sig", errors="replace"))
+            if self.with_scores:
+                self.last_score = token_scores(payload)
             return list(segments_from_json(payload, timestamps=False))

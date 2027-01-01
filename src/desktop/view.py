@@ -1,9 +1,10 @@
-from PySide6.QtCore import Qt
-from PySide6.QtGui import QIcon, QKeySequence, QShortcut, QTextDocument
+from PySide6.QtCore import Qt, QSize
+from PySide6.QtGui import QKeySequence, QShortcut, QTextDocument
 from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QFrame, QPlainTextEdit,
                                QDialog, QSpinBox, QFormLayout, QProgressBar, QSizePolicy,
                                QPushButton, QLineEdit)
 from PySide6.QtMultimedia import QMediaDevices
+from .correction_review import review_editor
 from .service import MODELS
 from .widgets import AudioPanel, Button, CaptionSwitch, Choice, RecordingMeter, Wave, mark, label
 
@@ -264,7 +265,7 @@ class Preferences(QDialog):
 
 def setup(w):
     w.setWindowTitle("YueSense  ·  粤语语音识别")
-    w.setWindowIcon(QIcon(mark()))
+    w.setWindowIcon(mark())
     w.setMinimumSize(760, 620)
     w.resize(1000, 750)
     w.setAcceptDrops(True)
@@ -280,7 +281,7 @@ def setup(w):
     top.setContentsMargins(32,0,32,0)
     top.setSpacing(12)
     logo = label()
-    logo.setPixmap(mark().scaled(36,36, Qt.KeepAspectRatio,Qt.SmoothTransformation))
+    logo.setPixmap(w.windowIcon().pixmap(QSize(36, 36), w.devicePixelRatioF()))
     top.addWidget(logo)
     top.addWidget(label("YueSense", "font-family:'Segoe UI';font-size:23px;font-weight:700;color:#171D28;"))
     top.addSpacing(4)
@@ -289,6 +290,14 @@ def setup(w):
     w.state = label()
     w.mic = Button("录音","mic",w.start_recording,"flat",38)
     w.mic.setToolTip("开始录音，可随时开关实时字幕")
+    w.projects_btn = Button("工程", "folder", lambda: None, "flat", 38)
+    from PySide6.QtWidgets import QMenu
+    menu = QMenu(w.projects_btn)
+    menu.setStyleSheet("QMenu {background:white;color:#182D49;padding:5px;} QMenu::item {padding:8px 18px;} QMenu::item:selected {background:#E4EFFF;}")
+    menu.addAction("打开工程…",lambda:w.choose_project())
+    menu.addAction("恢复自动备份…",lambda:w.choose_project(True))
+    w.projects_btn.setMenu(menu)
+    top.addWidget(w.projects_btn)
     top.addWidget(w.mic)
     separator = QFrame()
     separator.setFixedSize(1,22)
@@ -451,6 +460,9 @@ def setup(w):
     w.search_btn.setAccessibleName("查找转写内容")
     w.search_btn.setToolTip("查找 (Ctrl+F)")
     toolbar.insertWidget(6, w.search_btn)
+    w.correct = Button("纠错建议", "pen", lambda: review_editor(w), "flat", 35)
+    w.correct.setToolTip("检查粤语用字，可选中部分文字单独校对")
+    toolbar.insertWidget(7, w.correct)
     text_area.addWidget(w.search_bar)
     w.editor.undoAvailable.connect(w.update_edit_actions)
     w.editor.redoAvailable.connect(w.update_edit_actions)

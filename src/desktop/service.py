@@ -58,6 +58,7 @@ class Clip:
     duration: float
     levels: list
     video: Path | None = None
+    source: Path | None = None
 
 
 class Cancelled(Exception):
@@ -131,7 +132,7 @@ def convert(source, destination, progress, cancelled):
         if written < 1600:
             raise ValueError("音频不足 0.1 秒，请换一段更长的录音。")
         peak = max(levels) or 1
-        return Clip(destination, source.name, written / 16000, [(v/peak)**0.6 for v in levels], video)
+        return Clip(destination, source.name, written / 16000, [(v/peak)**0.6 for v in levels], video, source.resolve())
     except av.error.FFmpegError as exc:
         raise ValueError("无法解码，请确认文件能正常播放，或转换为 WAV 后重试。") from exc
 
@@ -148,6 +149,8 @@ def transcribe(runtime, key, threads, path, progress, cancelled, *,
             raise Cancelled
 
     recognizer = make_recognizer(runtime, key, threads, cancelled)
+    if isinstance(recognizer, WhisperCpp):
+        recognizer.with_scores = True
     neural = None
     folder = runtime.root/"models/scene-tools" if hasattr(runtime,"root") else None
     if use_neural and mode=="balanced" and key!="q5_0" and folder and (folder/"ctc.onnx").is_file():

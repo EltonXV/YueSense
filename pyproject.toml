@@ -11,7 +11,7 @@ description = "Offline Cantonese transcription and written Chinese conversion"
 
 [project.optional-dependencies]
 analysis = ["opencc-python-reimplemented==0.1.7", "ToJyutping==3.2.0"]
-desktop = ["PySide6==6.8.3", "av==16.1.0"]
+desktop = ["PySide6==6.8.3", "av==16.1.0", "imageio-ffmpeg==0.6.0"]
 rewrite = ["transformers>=4.40,<5", "torch>=2.2", "sentencepiece"]
 
 [project.scripts]
@@ -21,5 +21,8 @@ yuesense = "yuesense.cli:main"
 yuesense-desktop = "yuesense.desktop.app:main"
 
 [tool.setuptools]
-packages = ["yuesense", "yuesense.asr", "yuesense.rewrite", "yuesense.pipeline", "yuesense.desktop"]
-package-dir = {yuesense = "src"}
+packages = ["yuesense", "yuesense.asr", "yuesense.rewrite", "yuesense.pipeline", "yuesense.desktop", "yuesense.brand"]
+package-dir = {yuesense = "src", "yuesense.brand" = "assets/brand"}
+
+[tool.setuptools.package-data]
+"yuesense.brand" = ["YueSense.ico"]
